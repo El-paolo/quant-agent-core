@@ -11,9 +11,9 @@ backward compatibility with single-ticker routes.
 """
 
 import re
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -468,4 +468,79 @@ class BacktestPortfolioResponse(BaseModel):
     per_asset: dict[str, Any]
     portfolio_equity_curve: list[dict[str, Any]]
     cross_signal: dict[str, Any] | None = None
+    warnings: list[str] = []
+
+
+# ---------------------------------------------------------------------------
+# Phase strategies (walk-forward comparison)
+# ---------------------------------------------------------------------------
+
+_VALID_PHASES = frozenset({"trend", "regime_hmm"})
+
+
+class StrategyCompareRequest(_TickerMixin, BaseModel):
+    """Compare buy and hold (always included) against the selected phases."""
+
+    ticker: str | list[str]
+    start: str
+    end: str | None = None
+    phases: list[str] = ["trend", "regime_hmm"]
+    trend_lookbacks: list[int] = Field(default_factory=lambda: [12])
+    trend_rebalance: Literal["D", "M"] = "M"
+    hmm_states: int = 2
+    hmm_threshold: float = Field(default=0.5, gt=0.0, lt=1.0)
+    hmm_rebalance: Literal["D", "M"] = "D"
+    initial_train_years: int = Field(default=5, ge=1, le=30)
+    test_months: int = Field(default=12, ge=1, le=60)
+    commission_bps: float = Field(default=2.0, ge=0.0, le=500.0)
+    slippage_bps: float = Field(default=3.0, ge=0.0, le=500.0)
+    initial_capital: float = Field(default=10_000.0, gt=0.0)
+    n_boot: int = Field(default=2000, ge=200, le=20_000)
+    seed: int = 0
+
+    @field_validator("start", "end")
+    @classmethod
+    def dates_must_be_iso(cls, v: str | None) -> str | None:
+        if v is not None and not _DATE_RE.match(v):
+            raise ValueError(f"Invalid date '{v}'. Use YYYY-MM-DD format.")
+        return v
+
+    @field_validator("phases")
+    @classmethod
+    def phases_must_be_valid(cls, v: list[str]) -> list[str]:
+        normalized = list(dict.fromkeys(p.lower().strip() for p in v))
+        invalid = set(normalized) - _VALID_PHASES
+        if invalid:
+            raise ValueError(f"Invalid phases: {sorted(invalid)}. Valid: {sorted(_VALID_PHASES)}")
+        return normalized
+
+    @field_validator("trend_lookbacks")
+    @classmethod
+    def lookbacks_valid(cls, v: list[int]) -> list[int]:
+        if not v:
+            raise ValueError("trend_lookbacks needs at least one value")
+        if len(v) > 12:
+            raise ValueError("At most 12 trend lookbacks (each one is a trial that must be paid for)")
+        if any(n < 1 or n > 36 for n in v):
+            raise ValueError("trend_lookbacks must be between 1 and 36 months")
+        if len(set(v)) != len(v):
+            raise ValueError("trend_lookbacks must be unique")
+        return v
+
+    @field_validator("hmm_states")
+    @classmethod
+    def hmm_states_valid(cls, v: int) -> int:
+        if v not in (2, 3):
+            raise ValueError("hmm_states must be 2 or 3")
+        return v
+
+
+class StrategyCompareResponse(BaseModel):
+    ticker: str
+    config: dict[str, Any]
+    oos_period: dict[str, Any]
+    folds: list[dict[str, Any]]
+    data_diagnostics: dict[str, Any]
+    strategies: list[dict[str, Any]]
+    multiple_testing: dict[str, Any]
     warnings: list[str] = []

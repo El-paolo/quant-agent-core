@@ -19,6 +19,7 @@ Documentacion tecnica para mantener y extender el software. Cubre arquitectura, 
 11. [Testing](#11-testing)
 12. [Configuracion y variables de entorno](#12-configuracion-y-variables-de-entorno)
 13. [Mapa de dependencias entre archivos](#13-mapa-de-dependencias-entre-archivos)
+14. [Estrategias por fases](#14-estrategias-por-fases)
 
 ---
 
@@ -91,6 +92,14 @@ src/fina/
 │   ├── strategy.py         # Simulacion de estrategia, equity curve, trades
 │   ├── metrics.py          # Metricas de performance (Sharpe, drawdown, etc.)
 │   └── montecarlo.py       # N simulaciones GARCH parametricas + agregacion
+│
+├── strategies/             # Estrategias por fases, comparables entre si
+│   ├── base.py             # Interfaz Strategy, Hypothesis, Assumption, CostModel
+│   ├── buy_hold.py         # Fase 1: comprar y mantener (referencia)
+│   ├── trend.py            # Fase 2: tendencia de un parametro (N meses)
+│   ├── regime_hmm.py       # Fase 3: filtro de regimenes HMM (filtro causal)
+│   ├── stats.py            # Newey-West, bootstrap por bloques, PSR/DSR, Holm, diagnosticos
+│   └── compare.py          # Walk-forward comun + puntaje identico para todas
 │
 ├── agent/                  # Asistente IA
 │   ├── assistant.py        # Q&A contextual con litellm (system prompt + context)
@@ -684,3 +693,33 @@ El asistente recibe contexto dinamico del estado actual. Para que el asistente "
 - Agregar lectura en `gatherContext()` (JS)
 - Agregar parseo en `_build_context_block()` (Python)
 - Agregar explicacion en `_SYSTEM_PROMPT` (Python)
+
+
+---
+
+## 14. Estrategias por fases
+
+`POST /strategies/compare/` compara, con el mismo procedimiento y las mismas metricas,
+comprar y mantener (fase 1, siempre incluida como referencia) contra:
+
+| Fase | Clase | Parametros | Hipotesis nula (H0) |
+|------|-------|-----------|---------------------|
+| 1 | `BuyAndHold` | ninguno | El retorno diario esperado es <= 0 |
+| 2 | `TrendFollowing` | `N` meses (uno o varios candidatos), rebalanceo mensual | El retorno siguiente no depende del signo del retorno de los ultimos N meses |
+| 3 | `RegimeFilterHMM` | `n_states` (2), umbral 0.5 | El retorno siguiente es igual en regimen tranquilo y agitado |
+
+Fase 4 (opciones / Black-Scholes) queda fuera a proposito.
+
+**Procedimiento comun (`compare.py`):**
+1. Walk-forward con ventana creciente: entrena con todo lo anterior (minimo `initial_train_years`),
+   prueba los siguientes `test_months`. Nunca se usa la ventana de prueba para ajustar.
+2. Posiciones causales: la posicion del dia t solo usa precios hasta t. El HMM usa el filtro
+   hacia adelante (no `predict`, que suaviza con datos futuros).
+3. Costos por cada cambio de posicion (`commission_bps + slippage_bps`), iguales para todas.
+4. Pruebas: Newey-West para medias y regresiones, bootstrap circular por bloques para la diferencia
+   de Sharpe contra comprar y mantener, Sharpe deflactado si se probaron varios `N`, y Holm-Bonferroni
+   entre estrategias de una misma corrida.
+
+**Agregar una estrategia nueva:** subclase de `Strategy[P]` en `strategies/`, con `hypothesis`,
+`assumptions`, `n_trials`, `fit` (solo datos de entrenamiento) y `positions` (causal). Agrega un test
+que verifique que agregar datos futuros no cambia las posiciones pasadas.

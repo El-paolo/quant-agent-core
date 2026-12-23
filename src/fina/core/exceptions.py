@@ -31,3 +31,7 @@ class BacktestError(MetricsError):
 
 class ConfigError(Exception):
     """Raised when required configuration (env vars, settings) is missing or invalid."""
+
+
+class StrategyError(BacktestError):
+    """Raised when a phase strategy cannot be fitted, evaluated or compared."""
