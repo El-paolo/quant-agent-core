@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 
 from fina.core.exceptions import StrategyError
+from fina.strategies.account import WithdrawalPlan
 from fina.strategies.base import CostModel
+from fina.strategies.overlays import DrawdownBrake, VolatilityTarget
 from fina.strategies.buy_hold import BuyAndHold
 from fina.strategies.compare import WalkForwardConfig, compare_strategies, make_folds
 from fina.strategies.regime_hmm import RegimeFilterHMM
@@ -30,8 +32,13 @@ def prices() -> pd.Series:
 
 @pytest.fixture(scope="module")
 def result(prices) -> dict:
-    cfg = WalkForwardConfig(n_boot=200)
-    return compare_strategies(prices, [TrendFollowing((3, 12)), RegimeFilterHMM()], cfg)
+    cfg = WalkForwardConfig(n_boot=200, withdrawals=WithdrawalPlan("Y"))
+    trend = TrendFollowing((3, 12))
+    return compare_strategies(
+        prices,
+        [trend, VolatilityTarget(trend), DrawdownBrake(trend), RegimeFilterHMM()],
+        cfg,
+    )
 
 
 class TestConfig:
@@ -62,7 +69,7 @@ class TestFolds:
 class TestCompare:
     def test_buy_hold_first_and_always_present(self, result):
         names = [s["name"] for s in result["strategies"]]
-        assert names == ["buy_hold", "trend", "regime_hmm"]
+        assert names == ["buy_hold", "trend", "trend+vol", "trend+brake", "regime_hmm"]
         assert result["strategies"][0]["beats_benchmark"] is None
 
     def test_json_serializable(self, result):
@@ -104,7 +111,7 @@ class TestCompare:
         assert trend["tests"]["deflated_sharpe"]["n_trials"] == 2
 
     def test_hmm_reports_regime_generalization(self, result):
-        hmm = result["strategies"][2]
+        hmm = result["strategies"][4]
         assert hmm["tests"]["regimes_generalize"]["n_folds"] == 3
         assert all("oos_loglik_gain_per_obs" in f for f in hmm["fits_by_fold"])
 
@@ -131,3 +138,31 @@ class TestCompare:
             dear["strategies"][1]["metrics"]["total_return"]
             < cheap["strategies"][1]["metrics"]["total_return"]
         )
+
+
+class TestSmallAccountFeatures:
+    def test_risk_and_account_reported_for_all(self, result):
+        for s in result["strategies"]:
+            assert {"max_drawdown", "longest_recovery_days", "breached_loss_limit"} <= set(s["risk"])
+            assert s["account"]["orders"] >= 1
+            assert "withdrawals" in s
+            assert s["withdrawals"]["total_wealth"] <= s["withdrawals"]["wealth_if_reinvested"] + 1e-6
+
+    def test_overlays_compared_with_their_base(self, result):
+        by_name = {s["name"]: s for s in result["strategies"]}
+        for name in ("trend+vol", "trend+brake"):
+            vs = by_name[name]["tests"]["vs_base_strategy"]
+            assert vs["base"] == "trend"
+            assert "p_value" in vs["sharpe"]
+        assert "vs_base_strategy" not in by_name["trend"]["tests"]
+
+    def test_vol_target_lowers_exposure(self, result):
+        by_name = {s["name"]: s for s in result["strategies"]}
+        assert by_name["trend+vol"]["exposure"] <= by_name["trend"]["exposure"]
+
+    def test_config_reports_costs_and_limit(self, result):
+        cfg = result["config"]
+        assert cfg["fixed_fee_per_order"] == 1.0
+        assert cfg["fx_spread_bps"] == 50.0
+        assert cfg["loss_limit"] == 0.20
+        assert cfg["withdrawal_frequency"] == "Y"

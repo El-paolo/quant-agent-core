@@ -27,9 +27,12 @@ import pandas as pd
 from fina.backtest.metrics import compute_backtest_metrics
 from fina.backtest.strategy import simulate_strategy
 from fina.core.exceptions import StrategyError
+from fina.strategies.account import WithdrawalPlan, simulate_account
 from fina.strategies.base import CostModel, Strategy, decision_dates, require_prices
 from fina.strategies.buy_hold import BuyAndHold
+from fina.strategies.overlays import DrawdownBrake, VolatilityTarget
 from fina.strategies.regime_hmm import HMMFit, RegimeFilterHMM, forward_filter
+from fina.strategies.risk import drawdown_episodes, recovery_summary
 from fina.strategies.stats import (
     data_diagnostics,
     deflated_sharpe_ratio,
@@ -53,6 +56,8 @@ class WalkForwardConfig:
     n_boot: int = 2000
     seed: int = 0
     alpha: float = 0.05
+    loss_limit: float = 0.20
+    withdrawals: WithdrawalPlan = field(default_factory=WithdrawalPlan)
 
     def __post_init__(self) -> None:
         if self.initial_train_years < 1:
@@ -63,6 +68,8 @@ class WalkForwardConfig:
             raise StrategyError("initial_capital must be positive")
         if not 0.0 < self.alpha < 1.0:
             raise StrategyError("alpha must be in (0, 1)")
+        if not 0.0 < self.loss_limit < 1.0:
+            raise StrategyError("loss_limit must be in (0, 1)")
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -70,6 +77,11 @@ class WalkForwardConfig:
             "test_months": self.test_months,
             "commission_bps": self.costs.commission_bps,
             "slippage_bps": self.costs.slippage_bps,
+            "fixed_fee_per_order": self.costs.fixed_fee_per_order,
+            "fx_spread_bps": self.costs.fx_spread_bps,
+            "loss_limit": self.loss_limit,
+            "withdrawal_frequency": self.withdrawals.frequency,
+            "withdrawal_fraction_of_profit": self.withdrawals.fraction_of_profit,
             "initial_capital": self.initial_capital,
             "bootstrap_block": self.bootstrap_block,
             "n_boot": self.n_boot,
@@ -221,13 +233,18 @@ def compare_strategies(
     for strat in ordered:
         run = _run_walk_forward(strat, prices, folds, cfg.costs)
         oos_prices = prices.reindex(run.positions.index)
-        sims[strat.name] = simulate_strategy(
-            run.positions,
-            oos_prices,
-            initial_capital=cfg.initial_capital,
-            commission_bps=cfg.costs.commission_bps,
-            slippage_bps=cfg.costs.slippage_bps,
-        )
+        account = simulate_account(run.positions, oos_prices, cfg.initial_capital, cfg.costs)
+        trades = simulate_strategy(run.positions, oos_prices)["trades"]
+        sims[strat.name] = {
+            "equity_curve": account.equity,
+            "daily_returns": account.daily_returns,
+            "trades": trades,
+            "account": account,
+        }
+        if cfg.withdrawals.frequency != "none":
+            sims[strat.name]["with_withdrawals"] = simulate_account(
+                run.positions, oos_prices, cfg.initial_capital, cfg.costs, cfg.withdrawals
+            )
         runs[strat.name] = run
 
     bench = sims["buy_hold"]
@@ -260,7 +277,20 @@ def compare_strategies(
             "exposure": round(float(run.positions.mean()), 4),
             "position_changes": int((run.positions.diff().abs() > 0).sum()),
             "equity_curve": _curve(sim["equity_curve"]),
+            "risk": recovery_summary(sim["equity_curve"], cfg.loss_limit),
+            "drawdown_episodes": drawdown_episodes(sim["equity_curve"], min_depth=0.10),
+            "account": sim["account"].summary(),
         }
+        if "with_withdrawals" in sim:
+            wres = sim["with_withdrawals"]
+            yearly = wres.withdrawals[wres.withdrawals > 0]
+            entry["withdrawals"] = {
+                **wres.summary(),
+                "wealth_if_reinvested": sim["account"].summary()["total_wealth"],
+                "events": [
+                    {"date": str(d.date()), "amount_after_fx": round(float(v), 2)} for d, v in yearly.items()
+                ],
+            }
 
         tests: dict[str, object] = {
             "own_hypothesis": _own_hypothesis_test(strat, prices, run.positions, r),
@@ -287,6 +317,24 @@ def compare_strategies(
             vs_bench_p[strat.name] = float(boot["p_value"])
             trial_var = float(np.mean(run.trial_variances)) if run.trial_variances else 0.0
             tests["deflated_sharpe"] = deflated_sharpe_ratio(r.iloc[1:], strat.n_trials, trial_var)
+        if isinstance(strat, (VolatilityTarget, DrawdownBrake)) and strat.base.name in sims:
+            base_sim = sims[strat.base.name]
+            vs_base = sharpe_difference_bootstrap(
+                r.iloc[1:],
+                base_sim["daily_returns"].iloc[1:],
+                block_length=cfg.bootstrap_block,
+                n_boot=cfg.n_boot,
+                seed=cfg.seed,
+            )
+            base_dd = recovery_summary(base_sim["equity_curve"], cfg.loss_limit)["max_drawdown"]
+            own_dd = recovery_summary(sim["equity_curve"], cfg.loss_limit)["max_drawdown"]
+            tests["vs_base_strategy"] = {
+                "base": strat.base.name,
+                "sharpe": vs_base,
+                "max_drawdown_base": base_dd,
+                "max_drawdown_overlay": own_dd,
+                "drawdown_reduced": bool(own_dd > base_dd),
+            }
         if run.hmm_loglik_gains:
             gains = np.asarray(run.hmm_loglik_gains)
             tests["regimes_generalize"] = {

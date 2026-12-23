@@ -98,8 +98,14 @@ src/fina/
 │   ├── buy_hold.py         # Fase 1: comprar y mantener (referencia)
 │   ├── trend.py            # Fase 2: tendencia de un parametro (N meses)
 │   ├── regime_hmm.py       # Fase 3: filtro de regimenes HMM (filtro causal)
-│   ├── stats.py            # Newey-West, bootstrap por bloques, PSR/DSR, Holm, diagnosticos
+│   ├── overlays.py         # Tamaño por volatilidad (presupuesto de caida) y freno por caida
+│   ├── account.py          # Cuenta chica: comision fija, cambio CLP/USD, retiros de ganancias
+│   ├── risk.py             # Caidas, tiempos de recuperacion, limite de perdida
+│   ├── stats.py            # Newey-West, bootstrap por bloques, PSR/DSR, Holm, placebo, diagnosticos
 │   └── compare.py          # Walk-forward comun + puntaje identico para todas
+│
+├── execution/              # Ejecucion automatica (solo paper trading)
+│   └── paper.py            # Alpaca paper: apagado por defecto, interruptor de parada, log JSONL
 │
 ├── agent/                  # Asistente IA
 │   ├── assistant.py        # Q&A contextual con litellm (system prompt + context)
@@ -727,3 +733,26 @@ Fase 4 (opciones / Black-Scholes) queda fuera a proposito.
 **Agregar una estrategia nueva:** subclase de `Strategy[P]` en `strategies/`, con `hypothesis`,
 `assumptions`, `n_trials`, `fit` (solo datos de entrenamiento) y `positions` (causal). Agrega un test
 que verifique que agregar datos futuros no cambia las posiciones pasadas.
+
+### Ajustes para una cuenta chica
+
+| Pieza | Que hace | Referencia | Que tan establecido |
+|-------|----------|-----------|---------------------|
+| Decision mensual | Todas las fases deciden a fin de mes por defecto (menos ordenes y comisiones) | Moskowitz, Ooi y Pedersen (2012) usan rebalanceo mensual | Estandar |
+| `CostModel` | Comision fija por orden, costo proporcional y spread de cambio CLP/USD en deposito y retiros. Valores por defecto son supuestos, no cotizaciones | Practica estandar de backtesting | Estandar (los numeros dependen de tu broker) |
+| `VolatilityTarget` | Escala la posicion por vol objetivo / vol realizada (63 dias), tope 100%, sin apalancamiento. La vol objetivo se calibra en entrenamiento para caer como maximo 75% del presupuesto | Moreira y Muir (2017); Carver (2015). En contra: Cederburg et al. (2020) | La escala por volatilidad es estandar; calibrarla a un presupuesto de caida es una adaptacion propia |
+| `DrawdownBrake` | Sale a efectivo tras caer `threshold` desde el maximo; vuelve a fin de mes si el retorno de `reentry_months` es positivo | Kaminski y Lo (2014) | Respaldo teorico solo si las caidas persisten; la regla de reentrada es una eleccion de diseno |
+| `WithdrawalPlan` | Retira la ganancia sobre el capital inicial cada trimestre o año | Calculo contable, no una estrategia | n/a |
+| `risk.py` | Caida maxima, dias para recuperarse, dias bajo el limite de perdida | Metricas estandar | Estandar |
+
+Cada overlay se compara tambien contra su estrategia base (bootstrap de Sharpe y caida maxima).
+
+### Ejecucion en paper trading (`execution/paper.py`)
+
+- Apagado por defecto (`enabled=False`, `dry_run=True`): solo registra la orden que enviaria.
+- Solo acepta el endpoint de paper de Alpaca; rechaza cualquier otro.
+- Interruptor de parada: si existe `~/.fina/STOP`, no envia nada.
+- Claves por variables de entorno `FINA_ALPACA_KEY_ID` y `FINA_ALPACA_SECRET_KEY` (de paper).
+- Cada corrida queda en `~/.fina/orders.jsonl`.
+- Llamar `run_rebalance` una vez al dia despues del cierre (cron o Programador de tareas); solo actua en fechas de decision.
+- Diferencia conocida con el backtest: el backtest opera al cierre; una orden enviada despues del cierre se ejecuta en la apertura siguiente.

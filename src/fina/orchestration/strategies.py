@@ -6,8 +6,10 @@ from typing import Any, Literal
 
 from fina.data.cleaner import clean_prices
 from fina.data.fetcher import fetch_close_prices
+from fina.strategies.account import WithdrawalPlan
 from fina.strategies.base import CostModel, Strategy
 from fina.strategies.compare import WalkForwardConfig, compare_strategies
+from fina.strategies.overlays import DrawdownBrake, VolatilityTarget
 from fina.strategies.regime_hmm import RegimeFilterHMM
 from fina.strategies.trend import TrendFollowing
 
@@ -19,15 +21,36 @@ def build_strategies(
     hmm_states: int,
     hmm_threshold: float,
     hmm_rebalance: Literal["D", "M"],
+    overlays: list[str] | None = None,
+    drawdown_budget: float = 0.20,
+    brake_threshold: float = 0.15,
+    brake_reentry_months: int = 3,
 ) -> list[Strategy[Any]]:
-    """Instantiate the requested phases (buy and hold is added by the comparator)."""
-    out: list[Strategy[Any]] = []
+    """
+    Instantiate the requested phases (buy and hold is added by the comparator).
+
+    For every phase, each requested overlay is added as its own variant, and
+    both together when both are requested, so each can be compared with the
+    plain version.
+    """
+    bases: list[Strategy[Any]] = []
     if "trend" in phases:
-        out.append(TrendFollowing(candidate_lookbacks=tuple(trend_lookbacks), rebalance=trend_rebalance))
+        bases.append(TrendFollowing(candidate_lookbacks=tuple(trend_lookbacks), rebalance=trend_rebalance))
     if "regime_hmm" in phases:
-        out.append(
+        bases.append(
             RegimeFilterHMM(n_states=hmm_states, threshold=hmm_threshold, rebalance=hmm_rebalance)
         )
+    chosen = overlays or []
+    out: list[Strategy[Any]] = []
+    for base in bases:
+        out.append(base)
+        vol = VolatilityTarget(base, drawdown_budget=drawdown_budget) if "vol_target" in chosen else None
+        if vol is not None:
+            out.append(vol)
+        if "drawdown_brake" in chosen:
+            out.append(DrawdownBrake(base, threshold=brake_threshold, reentry_months=brake_reentry_months))
+            if vol is not None:
+                out.append(DrawdownBrake(vol, threshold=brake_threshold, reentry_months=brake_reentry_months))
     return out
 
 
@@ -40,11 +63,20 @@ def run_strategy_comparison(
     trend_rebalance: Literal["D", "M"] = "M",
     hmm_states: int = 2,
     hmm_threshold: float = 0.5,
-    hmm_rebalance: Literal["D", "M"] = "D",
+    hmm_rebalance: Literal["D", "M"] = "M",
+    overlays: list[str] | None = None,
+    drawdown_budget: float = 0.20,
+    brake_threshold: float = 0.15,
+    brake_reentry_months: int = 3,
+    loss_limit: float = 0.20,
     initial_train_years: int = 5,
     test_months: int = 12,
-    commission_bps: float = 2.0,
+    commission_bps: float = 0.0,
     slippage_bps: float = 3.0,
+    fixed_fee_per_order: float = 1.0,
+    fx_spread_bps: float = 50.0,
+    withdrawal_frequency: Literal["none", "Q", "Y"] = "none",
+    withdrawal_fraction: float = 1.0,
     initial_capital: float = 10_000.0,
     n_boot: int = 2000,
     seed: int = 0,
@@ -64,11 +96,22 @@ def run_strategy_comparison(
         hmm_states,
         hmm_threshold,
         hmm_rebalance,
+        overlays=overlays,
+        drawdown_budget=drawdown_budget,
+        brake_threshold=brake_threshold,
+        brake_reentry_months=brake_reentry_months,
     )
     config = WalkForwardConfig(
         initial_train_years=initial_train_years,
         test_months=test_months,
-        costs=CostModel(commission_bps=commission_bps, slippage_bps=slippage_bps),
+        costs=CostModel(
+            commission_bps=commission_bps,
+            slippage_bps=slippage_bps,
+            fixed_fee_per_order=fixed_fee_per_order,
+            fx_spread_bps=fx_spread_bps,
+        ),
+        loss_limit=loss_limit,
+        withdrawals=WithdrawalPlan(frequency=withdrawal_frequency, fraction_of_profit=withdrawal_fraction),
         initial_capital=initial_capital,
         n_boot=n_boot,
         seed=seed,

@@ -476,6 +476,7 @@ class BacktestPortfolioResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 _VALID_PHASES = frozenset({"trend", "regime_hmm"})
+_VALID_OVERLAYS = frozenset({"vol_target", "drawdown_brake"})
 
 
 class StrategyCompareRequest(_TickerMixin, BaseModel):
@@ -489,11 +490,20 @@ class StrategyCompareRequest(_TickerMixin, BaseModel):
     trend_rebalance: Literal["D", "M"] = "M"
     hmm_states: int = 2
     hmm_threshold: float = Field(default=0.5, gt=0.0, lt=1.0)
-    hmm_rebalance: Literal["D", "M"] = "D"
+    hmm_rebalance: Literal["D", "M"] = "M"
+    overlays: list[str] = Field(default_factory=list)
+    drawdown_budget: float = Field(default=0.20, gt=0.0, lt=1.0)
+    brake_threshold: float = Field(default=0.15, gt=0.0, lt=1.0)
+    brake_reentry_months: int = Field(default=3, ge=1, le=24)
+    loss_limit: float = Field(default=0.20, gt=0.0, lt=1.0)
     initial_train_years: int = Field(default=5, ge=1, le=30)
     test_months: int = Field(default=12, ge=1, le=60)
-    commission_bps: float = Field(default=2.0, ge=0.0, le=500.0)
+    commission_bps: float = Field(default=0.0, ge=0.0, le=500.0)
     slippage_bps: float = Field(default=3.0, ge=0.0, le=500.0)
+    fixed_fee_per_order: float = Field(default=1.0, ge=0.0, le=1_000.0)
+    fx_spread_bps: float = Field(default=50.0, ge=0.0, le=1_000.0)
+    withdrawal_frequency: Literal["none", "Q", "Y"] = "none"
+    withdrawal_fraction: float = Field(default=1.0, gt=0.0, le=1.0)
     initial_capital: float = Field(default=10_000.0, gt=0.0)
     n_boot: int = Field(default=2000, ge=200, le=20_000)
     seed: int = 0
@@ -512,6 +522,15 @@ class StrategyCompareRequest(_TickerMixin, BaseModel):
         invalid = set(normalized) - _VALID_PHASES
         if invalid:
             raise ValueError(f"Invalid phases: {sorted(invalid)}. Valid: {sorted(_VALID_PHASES)}")
+        return normalized
+
+    @field_validator("overlays")
+    @classmethod
+    def overlays_must_be_valid(cls, v: list[str]) -> list[str]:
+        normalized = list(dict.fromkeys(o.lower().strip() for o in v))
+        invalid = set(normalized) - _VALID_OVERLAYS
+        if invalid:
+            raise ValueError(f"Invalid overlays: {sorted(invalid)}. Valid: {sorted(_VALID_OVERLAYS)}")
         return normalized
 
     @field_validator("trend_lookbacks")

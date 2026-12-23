@@ -59,14 +59,34 @@ class Assumption:
 
 @dataclass(frozen=True)
 class CostModel:
-    """Transaction costs charged on every unit of position change."""
+    """
+    Trading costs for a small retail account.
 
-    commission_bps: float = 2.0
+    - ``commission_bps`` / ``slippage_bps``: proportional cost per unit of
+      position change (spread, market impact, percentage commissions).
+    - ``fixed_fee_per_order``: flat fee per order in account currency. For a
+      small account this can dominate, so it is modelled separately.
+    - ``fx_spread_bps``: cost of converting local currency (e.g. CLP) to the
+      asset's currency (e.g. USD), charged on the initial deposit and on every
+      withdrawal.
+
+    The defaults are placeholders, not a quote from any broker: replace them
+    with your broker's and bank's actual numbers.
+    """
+
+    commission_bps: float = 0.0
     slippage_bps: float = 3.0
+    fixed_fee_per_order: float = 1.0
+    fx_spread_bps: float = 50.0
 
     def __post_init__(self) -> None:
-        if self.commission_bps < 0 or self.slippage_bps < 0:
+        if min(self.commission_bps, self.slippage_bps, self.fixed_fee_per_order, self.fx_spread_bps) < 0:
             raise StrategyError("Costs must be non-negative")
+
+    @property
+    def proportional_rate(self) -> float:
+        """Proportional cost per unit of position change, as a fraction."""
+        return (self.commission_bps + self.slippage_bps) / 10_000
 
 
 class Strategy[P](ABC):
@@ -141,12 +161,27 @@ def decision_dates(index: pd.DatetimeIndex, rebalance: Rebalance) -> pd.Series:
     if rebalance != "M":
         raise StrategyError(f"Unknown rebalance frequency '{rebalance}'")
 
-    months = index.to_period("M")
-    next_month_differs = pd.Series(months, index=index).shift(-1) != pd.Series(months, index=index)
-    mask = next_month_differs.copy()
+    return period_ends(index, "M")
+
+
+def period_ends(index: pd.DatetimeIndex, freq: Literal["M", "Q", "Y"]) -> pd.Series:
+    """
+    Boolean mask of the last trading day of each month, quarter or year.
+
+    A date counts if the next observation falls in a different period, or (for
+    the final observation) if it is the last business day of its period.
+    """
+    alias = {"M": "M", "Q": "Q", "Y": "Y"}[freq]
+    periods = pd.Series(index.to_period(alias), index=index)
+    mask = periods.shift(-1) != periods
     if len(index) > 0:
         last = index[-1]
-        mask.iloc[-1] = bool(last == last + pd.offsets.BMonthEnd(0))
+        offset = {
+            "M": pd.offsets.BMonthEnd(0),
+            "Q": pd.offsets.BQuarterEnd(0),
+            "Y": pd.offsets.BYearEnd(0),
+        }[freq]
+        mask.iloc[-1] = bool(last == last + offset)
     return mask.astype(bool)
 
 

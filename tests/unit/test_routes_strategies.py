@@ -38,7 +38,9 @@ class TestCompareRoute:
         kwargs = mock_run.call_args.kwargs
         assert kwargs["ticker"] == "SPY"
         assert kwargs["phases"] == ["trend", "regime_hmm"]
-        assert kwargs["commission_bps"] == 2.0
+        assert kwargs["commission_bps"] == 0.0
+        assert kwargs["fixed_fee_per_order"] == 1.0
+        assert kwargs["overlays"] == []
 
     @pytest.mark.parametrize("exc", [StrategyError("short"), FetcherError("bad ticker")])
     @patch("fina.api.routes.strategies.run_strategy_comparison")
@@ -63,6 +65,10 @@ class TestCompareRoute:
             {"start": "01-01-2005"},
             {"commission_bps": -1},
             {"trend_rebalance": "W"},
+            {"overlays": ["leverage"]},
+            {"withdrawal_frequency": "M"},
+            {"withdrawal_fraction": 0.0},
+            {"fixed_fee_per_order": -1},
         ],
     )
     def test_validation_errors(self, extra, client):
@@ -87,3 +93,27 @@ class TestOrchestration:
         assert strategies[0].candidate_lookbacks == (3, 6)
         assert out["ticker"] == "TEST"
         assert isinstance(out["warnings"], list)
+
+
+class TestBuildStrategies:
+    def test_overlays_create_variants_per_phase(self):
+        from fina.orchestration.strategies import build_strategies
+
+        out = build_strategies(
+            ["trend", "regime_hmm"], [12], "M", 2, 0.5, "M", overlays=["vol_target", "drawdown_brake"]
+        )
+        assert [s.name for s in out] == [
+            "trend",
+            "trend+vol",
+            "trend+brake",
+            "trend+vol+brake",
+            "regime_hmm",
+            "regime_hmm+vol",
+            "regime_hmm+brake",
+            "regime_hmm+vol+brake",
+        ]
+
+    def test_no_overlays_by_default(self):
+        from fina.orchestration.strategies import build_strategies
+
+        assert [s.name for s in build_strategies(["trend"], [12], "M", 2, 0.5, "M")] == ["trend"]

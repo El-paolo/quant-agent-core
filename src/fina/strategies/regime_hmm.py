@@ -5,7 +5,8 @@ A 2-state (or 3-state) Gaussian HMM is fitted to daily log-returns of the
 training window. On each day the model's *filtered* probability of being in
 the highest-volatility regime is computed using returns up to that day only
 (forward algorithm). The strategy is invested when that probability is below
-``threshold`` and in cash otherwise.
+``threshold`` and in cash otherwise. By default the decision is taken only at
+month-end (fewer orders for a small account); pass ``rebalance="D"`` to check daily.
 
 Note on look-ahead: ``hmmlearn``'s ``predict`` / ``predict_proba`` use the
 whole sequence (Viterbi / forward-backward smoothing), which would leak future
@@ -84,7 +85,7 @@ class RegimeFilterHMM(Strategy[HMMFit]):
 
     n_states: int = 2
     threshold: float = 0.5
-    rebalance: Rebalance = "D"
+    rebalance: Rebalance = "M"
     name: str = field(default="regime_hmm", init=False)
     phase: int = field(default=3, init=False)
 
