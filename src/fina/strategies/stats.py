@@ -11,6 +11,10 @@ Design choices (and why):
   normal returns.
 - **Deflated Sharpe Ratio** (Bailey & López de Prado, 2014) when a parameter
   was searched, to discount the luck of picking the best of several trials.
+- **Random-signal (placebo) test**: the strategy's own sequence of entries and
+  exits is shifted in time to break its link with returns, keeping exposure,
+  trade count and costs. If many shifted copies do as well, the timing adds
+  nothing.
 - **Holm-Bonferroni** across all strategies compared in one run, so testing
   several phases at once does not inflate false positives.
 
@@ -243,6 +247,78 @@ def deflated_sharpe_ratio(
         "n_trials": n_trials,
         "trial_sharpe_variance": float(trial_sharpe_variance),
         "p_value": 1.0 - dsr,
+    }
+
+
+def random_signal_test(
+    asset_returns: pd.Series,
+    positions: pd.Series,
+    cost_rate: float = 0.0,
+    n_sims: int = 1000,
+    min_shift: int = 21,
+    seed: int = 0,
+) -> dict[str, float | int | bool]:
+    """
+    Placebo test: how often does a random-timing copy of the strategy do as well?
+
+    Each placebo is the strategy's own position series circularly shifted by a
+    random lag of at least ``min_shift`` days. That keeps the fraction of time
+    invested, the number and length of trades and therefore the costs, but
+    breaks any link between the signal and the returns that follow it.
+
+    H0: the strategy's timing is no better than random timing with the same
+    exposure. p-value = (1 + #placebos with Sharpe >= observed) / (n + 1).
+
+    Returns are computed like :func:`fina.backtest.strategy.simulate_strategy`:
+    r_t = position_{t-1} * asset_return_t - |position_t - position_{t-1}| * cost_rate.
+    """
+    df = pd.concat({"r": asset_returns, "p": positions}, axis=1).dropna()
+    n = len(df)
+    if n < 4 * min_shift:
+        raise StrategyError(
+            f"Need at least {4 * min_shift} observations for the random-signal test, got {n}"
+        )
+    if n_sims < 99:
+        raise StrategyError("n_sims must be >= 99")
+    if cost_rate < 0:
+        raise StrategyError("cost_rate must be non-negative")
+
+    r = df["r"].to_numpy(dtype=float)
+    p = df["p"].to_numpy(dtype=float)
+
+    def _net_sharpe(pos: np.ndarray) -> float:
+        prev = np.concatenate([[0.0], pos[:-1]])
+        net = prev * r - np.abs(pos - prev) * cost_rate
+        return _sharpe(net[1:])
+
+    observed = _net_sharpe(p)
+    if np.all(p == p[0]):
+        return {
+            "observed_daily_sharpe": observed,
+            "p_value": float("nan"),
+            "n_sims": 0,
+            "share_of_placebos_beating": float("nan"),
+            "applicable": False,
+        }
+
+    shifts_available = np.arange(min_shift, n - min_shift + 1)
+    rng = np.random.default_rng(seed)
+    if n_sims >= len(shifts_available):
+        shifts = shifts_available
+    else:
+        shifts = rng.choice(shifts_available, size=n_sims, replace=False)
+
+    placebo = np.array([_net_sharpe(np.roll(p, int(k))) for k in shifts])
+    beats = int(np.sum(placebo >= observed))
+    return {
+        "observed_daily_sharpe": observed,
+        "placebo_median_daily_sharpe": float(np.median(placebo)),
+        "placebo_p95_daily_sharpe": float(np.percentile(placebo, 95)),
+        "share_of_placebos_beating": float(beats / len(placebo)),
+        "p_value": float((beats + 1) / (len(placebo) + 1)),
+        "n_sims": int(len(placebo)),
+        "min_shift": min_shift,
+        "applicable": True,
     }
 
 

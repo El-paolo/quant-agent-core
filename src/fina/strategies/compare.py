@@ -13,6 +13,8 @@ comparable:
 4. Score with the same metrics and the same tests, against buy and hold.
 5. Correct for testing several strategies at once (Holm) and for parameter
    search inside a strategy (Deflated Sharpe Ratio).
+6. Placebo check: compare each strategy with copies of itself whose timing is
+   shifted at random (same exposure, same trades, same costs).
 """
 
 from collections.abc import Sequence
@@ -34,6 +36,7 @@ from fina.strategies.stats import (
     holm_adjust,
     newey_west_mean_test,
     predictive_regression,
+    random_signal_test,
     sharpe_difference_bootstrap,
 )
 
@@ -274,6 +277,13 @@ def compare_strategies(
                 seed=cfg.seed,
             )
             tests["sharpe_vs_benchmark"] = boot
+            tests["random_signals"] = random_signal_test(
+                prices.reindex(oos_index).pct_change().fillna(0.0),
+                run.positions,
+                cost_rate=(cfg.costs.commission_bps + cfg.costs.slippage_bps) / 10_000,
+                n_sims=cfg.n_boot,
+                seed=cfg.seed,
+            )
             vs_bench_p[strat.name] = float(boot["p_value"])
             trial_var = float(np.mean(run.trial_variances)) if run.trial_variances else 0.0
             tests["deflated_sharpe"] = deflated_sharpe_ratio(r.iloc[1:], strat.n_trials, trial_var)

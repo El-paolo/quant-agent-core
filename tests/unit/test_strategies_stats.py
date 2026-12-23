@@ -12,6 +12,7 @@ from fina.strategies.stats import (
     newey_west_mean_test,
     predictive_regression,
     probabilistic_sharpe_ratio,
+    random_signal_test,
     sharpe_difference_bootstrap,
 )
 
@@ -154,3 +155,54 @@ class TestDiagnostics:
     def test_too_short(self):
         with pytest.raises(StrategyError):
             data_diagnostics(_series(np.ones(10)))
+
+
+class TestRandomSignals:
+    def test_perfect_timing_beats_placebos(self):
+        rng = np.random.default_rng(14)
+        r = rng.normal(0.0, 0.01, 1500)
+        # Invested exactly on the days that turn out positive (decided the day before).
+        pos = np.concatenate([(r[1:] > 0).astype(float), [0.0]])
+        res = random_signal_test(_series(r), _series(pos), n_sims=200)
+        assert res["applicable"] is True
+        assert res["p_value"] < 0.01
+        assert res["share_of_placebos_beating"] == 0.0
+
+    def test_random_timing_is_not_significant(self):
+        rng = np.random.default_rng(15)
+        r = rng.normal(0.0003, 0.01, 1500)
+        pos = np.repeat((rng.random(75) > 0.5).astype(float), 20)
+        res = random_signal_test(_series(r), _series(pos), n_sims=300)
+        assert res["p_value"] > 0.05
+
+    def test_constant_position_not_applicable(self):
+        r = np.random.default_rng(16).normal(size=300)
+        res = random_signal_test(_series(r), _series(np.ones(300)))
+        assert res["applicable"] is False
+        assert np.isnan(res["p_value"])
+
+    def test_costs_lower_observed_sharpe(self):
+        rng = np.random.default_rng(17)
+        r = rng.normal(0.0003, 0.01, 600)
+        pos = np.tile([1.0, 0.0], 300)
+        cheap = random_signal_test(_series(r), _series(pos), cost_rate=0.0, n_sims=99)
+        dear = random_signal_test(_series(r), _series(pos), cost_rate=0.001, n_sims=99)
+        assert dear["observed_daily_sharpe"] < cheap["observed_daily_sharpe"]
+
+    def test_reproducible_and_bounded_sims(self):
+        rng = np.random.default_rng(18)
+        r, pos = rng.normal(size=200), np.repeat([1.0, 0.0], 100)
+        a = random_signal_test(_series(r), _series(pos), n_sims=1000, seed=3)
+        b = random_signal_test(_series(r), _series(pos), n_sims=1000, seed=3)
+        assert a == b
+        assert a["n_sims"] == 200 - 2 * 21 + 1  # all distinct shifts used
+
+    @pytest.mark.parametrize("kwargs", [{"n_sims": 10}, {"cost_rate": -0.1}])
+    def test_invalid_inputs(self, kwargs):
+        r = np.random.default_rng(19).normal(size=300)
+        with pytest.raises(StrategyError):
+            random_signal_test(_series(r), _series(np.repeat([1.0, 0.0], 150)), **kwargs)
+
+    def test_too_short(self):
+        with pytest.raises(StrategyError):
+            random_signal_test(_series(np.ones(50)), _series(np.ones(50)))

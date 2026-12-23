@@ -84,7 +84,15 @@ class TestCompare:
     def test_challengers_have_all_tests(self, result):
         for s in result["strategies"][1:]:
             t = s["tests"]
-            assert {"own_hypothesis", "mean_excess_vs_benchmark", "sharpe_vs_benchmark", "deflated_sharpe"} <= set(t)
+            assert {
+                "own_hypothesis",
+                "mean_excess_vs_benchmark",
+                "sharpe_vs_benchmark",
+                "deflated_sharpe",
+                "random_signals",
+            } <= set(t)
+            assert t["random_signals"]["applicable"] is True
+            assert 0.0 < t["random_signals"]["p_value"] <= 1.0
             assert t["sharpe_vs_benchmark"]["p_value_holm"] >= t["sharpe_vs_benchmark"]["p_value"]
             assert isinstance(s["beats_benchmark"], bool)
 

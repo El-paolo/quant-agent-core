@@ -719,6 +719,10 @@ Fase 4 (opciones / Black-Scholes) queda fuera a proposito.
 4. Pruebas: Newey-West para medias y regresiones, bootstrap circular por bloques para la diferencia
    de Sharpe contra comprar y mantener, Sharpe deflactado si se probaron varios `N`, y Holm-Bonferroni
    entre estrategias de una misma corrida.
+5. Prueba de señales al azar (placebo): la misma secuencia de entradas y salidas de la estrategia,
+   desfasada en el tiempo, se compara contra la original. Mantiene exposicion, numero de operaciones
+   y costos, y solo rompe el momento de entrada. Si muchas copias desfasadas rinden igual, el timing
+   no aporta.
 
 **Agregar una estrategia nueva:** subclase de `Strategy[P]` en `strategies/`, con `hypothesis`,
 `assumptions`, `n_trials`, `fit` (solo datos de entrenamiento) y `positions` (causal). Agrega un test
